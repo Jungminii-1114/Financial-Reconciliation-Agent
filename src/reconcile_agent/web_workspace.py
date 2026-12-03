@@ -29,21 +29,31 @@ SCENARIOS = {
 }
 FAULTS = {"before_commit": ("before-commit", 71), "after_commit": ("after-commit", 72)}
 APPROVER = "web-demo-operator"
+DEFAULT_WEB_ROWS = 30
 
 
 class WorkspaceError(Exception):
-    def __init__(self, status: int, code: str):
-        super().__init__(code)
+    def __init__(self, status: int, code: str, detail: str | None = None):
+        super().__init__(f"{code}: {detail}" if detail else code)
         self.status = status
         self.code = code
 
 
 class WebWorkspace:
-    def __init__(self, root: Path, worker: Path, *, model: str | None = None):
+    def __init__(self, root: Path, worker: Path, *, model: str | None = None, rows_per_batch: int | None = None):
         self.root, self.worker, self.model = root, worker, model
         self.dataset = root / "dataset"
-        if not self.dataset.exists():
-            generate_dataset(self.dataset, DatasetConfig(rows_per_batch=3))
+        if rows_per_batch is not None:
+            DatasetConfig(rows_per_batch=rows_per_batch).normalized()
+        if self.dataset.exists():
+            config = DatasetConfig.from_dict(read_json(self.dataset / "config.json"))
+            if rows_per_batch is not None and rows_per_batch != config.rows_per_batch:
+                raise WorkspaceError(409, "DATASET_SIZE_MISMATCH",
+                                     f"이 저장소에는 {config.rows_per_batch}건 사례가 있습니다. 새 --data-dir을 지정하세요.")
+        else:
+            config = DatasetConfig(rows_per_batch=DEFAULT_WEB_ROWS if rows_per_batch is None else rows_per_batch)
+            generate_dataset(self.dataset, config)
+        self.rows_per_batch = config.rows_per_batch
         self.catalog = {row["recipe"]: row["case_id"] for row in read_json(self.dataset / "catalog.json")["cases"]
                         if row["suite"] == "core" and row["recipe"] in SCENARIOS}
         if set(self.catalog) != set(SCENARIOS):

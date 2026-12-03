@@ -17,8 +17,9 @@ WEB = ROOT / "web"
 sys.path.insert(0, str(ROOT / "src"))
 
 from reconcile_agent.business.errors import AdapterError
+from reconcile_agent.synthetic.config import DatasetConfig
 from reconcile_agent.tools.errors import ToolError
-from reconcile_agent.web_workspace import WebWorkspace, WorkspaceError
+from reconcile_agent.web_workspace import DEFAULT_WEB_ROWS, WebWorkspace, WorkspaceError
 
 
 class WorkspaceServer(ThreadingHTTPServer):
@@ -122,14 +123,17 @@ def build_web():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8780)
-    parser.add_argument("--data-dir", type=Path, default=ROOT / "generated_data" / "web-mvp")
+    parser.add_argument("--data-dir", type=Path, help="Use an explicit workspace directory.")
+    parser.add_argument("--rows", type=int,
+                        help=f"Synthetic transactions per case. New workspaces default to {DEFAULT_WEB_ROWS}.")
     parser.add_argument("--model", help="Optional model already installed in local Ollama.")
     args = parser.parse_args()
 
     lock_fd = None
     try:
+        rows = DatasetConfig(rows_per_batch=DEFAULT_WEB_ROWS if args.rows is None else args.rows).normalized().rows_per_batch
         dist = build_web()
-        root = args.data_dir.absolute()
+        root = (args.data_dir or ROOT / "generated_data" / f"web-mvp-{rows}").absolute()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if root.is_symlink():
             raise OSError("Choose a physical workspace directory for --data-dir.")
@@ -138,13 +142,14 @@ def main():
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise OSError("This web workspace is already served. Open its URL or use a different --data-dir.") from exc
-        workspace = WebWorkspace(root, ROOT / "scripts" / "mvp.py", model=args.model)
+        workspace = WebWorkspace(root, ROOT / "scripts" / "mvp.py", model=args.model, rows_per_batch=args.rows)
         with WorkspaceServer(("127.0.0.1", args.port), workspace, dist) as server:
-            print(f"Financial Reconciliation MVP · http://127.0.0.1:{server.server_port}", flush=True)
+            print(f"Financial Reconciliation MVP · http://127.0.0.1:{server.server_port} · "
+                  f"{workspace.rows_per_batch} synthetic transactions per case", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         return 0
-    except (OSError, subprocess.CalledProcessError, AdapterError, WorkspaceError) as exc:
+    except (OSError, ValueError, subprocess.CalledProcessError, WorkspaceError) as exc:
         print(f"Web startup failed: {exc}", file=sys.stderr)
         return 2
     finally:

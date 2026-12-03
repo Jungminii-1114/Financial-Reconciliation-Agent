@@ -673,16 +673,24 @@ function Kpis({ trial }: { trial: LiveTrial }) {
 
 function MatchTable({ trial }: { trial: LiveTrial }) {
   const { flag, ids } = issues(trial);
+  const internalById = new Map(trial.internal.map(row => [row.transaction_id, row]));
+  const externalById = new Map<string, LiveTrial['external']>();
+  for (const row of trial.external) {
+    const group = externalById.get(row.transaction_id);
+    if (group) group.push(row);
+    else externalById.set(row.transaction_id, [row]);
+  }
   return <div className="wb-table-card">
     {!trial.summary.ingestion_complete && <p className="wb-callout info"><CircleDashed size={14} />
       외부 정산 자료가 모두 도착하지 않았습니다. 빈 칸은 미수신 상태입니다.</p>}
-    <div className="wb-table-scroll" tabIndex={0} aria-label="거래별 대조 표 (가로 스크롤)">
+    <div className="wb-table-count">총 {won.format(ids.length)}건{ids.length > 8 ? ' · 표 안에서 스크롤' : ''}</div>
+    <div className="wb-table-scroll wb-match-scroll" tabIndex={0} aria-label="거래별 대조 표">
       <table className="wb-table">
         <thead><tr><th scope="col">거래 ID</th><th scope="col" className="num">내부 금액</th><th scope="col" className="num">외부 금액</th>
           <th scope="col" className="num">차이</th><th scope="col">상태</th><th scope="col">외부 참조</th></tr></thead>
         <tbody>{ids.map(id => {
-          const left = trial.internal.find(r => r.transaction_id === id);
-          const right = trial.external.filter(r => r.transaction_id === id);
+          const left = internalById.get(id);
+          const right = externalById.get(id) ?? [];
           const rightSum = right.reduce((sum, r) => sum + r.amount_krw, 0);
           const diff = left && right.length ? rightSum - left.amount_krw : null;
           const issue = flag.get(id);
@@ -883,8 +891,9 @@ function RecoverySummary({ trial }: { trial: LiveTrial }) {
   const recovery = groups.find(g => g.role === 'recovery');
   const broken = groups.find(g => g.role === 'interrupted');
   if (!recovery || !broken) return null;
-  const sameRef = trial.decision?.result_ref && trial.operations.length === 1 && trial.decision.result_ref === trial.operations[0].result_ref;
   const reexecuted = recovery.calls.some(c => c.tool_name === 'execute_reprocess' && c.status === 'success');
+  const sameRef = !reexecuted && trial.decision?.result_ref && trial.operations.length === 1
+    && trial.decision.result_ref === trial.operations[0].result_ref;
   return <div className="wb-recovery" aria-label="복구 요약">
     <div className="wb-recovery-side">
       <span className="wb-eyebrow">세션 {broken.index} · {roleLabel[broken.role]}</span>

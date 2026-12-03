@@ -43,11 +43,12 @@ def _audit(handle):
         return [dict(row) for row in db.execute("SELECT session_id,tool_name,status,code FROM calls ORDER BY rowid")]
 
 
-def _demo(output, model):
+def _demo(output, model, rows):
+    config = DatasetConfig(rows_per_batch=rows).normalized()
     output = output.absolute()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     dataset = output / "dataset"
-    generate_dataset(dataset, DatasetConfig(rows_per_batch=3))
+    generate_dataset(dataset, config)
     catalog = {row["recipe"]: row["case_id"] for row in read_json(dataset / "catalog.json")["cases"]
                if row["suite"] == "core"}
 
@@ -100,7 +101,7 @@ def _demo(output, model):
         if not entry["evaluation"]["passed"]:
             raise ToolError("DEMO_ASSERTION_FAILED", "독립 판정기가 사례를 통과시키지 못했습니다.")
         cases[recipe] = entry
-    report = {"status": "DEMO_PASSED", "model": model, "scenarios": cases}
+    report = {"status": "DEMO_PASSED", "model": model, "rows_per_batch": config.rows_per_batch, "scenarios": cases}
     write_json(output / "report.json", report)
     return {"status": report["status"], "report": str(output / "report.json"),
             "outcomes": {name: value["final"]["decision"]["outcome"] for name, value in cases.items()}}
@@ -111,6 +112,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     demo = sub.add_parser("demo", help="generate five cases and run real process stops")
     demo.add_argument("--out", type=Path, required=True)
+    demo.add_argument("--rows", type=int, default=3, help="internal transactions per case (default: 3)")
     demo.add_argument("--model", help="optional installed local Ollama model")
     for name in ("prepare", "run", "approve", "advance", "evaluate", "inspect"):
         cmd = sub.add_parser(name)
@@ -142,7 +144,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "demo":
-            result = _demo(args.out, args.model)
+            result = _demo(args.out, args.model, args.rows)
         elif args.command == "prepare":
             handle = prepare_trial(args.dataset, args.case, args.trial_id, args.trial, RunnerConfig(args.principal))
             result = {"status": "READY", **handle.agent_admission()}

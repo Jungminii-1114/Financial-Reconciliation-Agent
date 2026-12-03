@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from _support import ROOT
-from reconcile_agent.web_workspace import WebWorkspace, WorkspaceError
+from reconcile_agent.web_workspace import DEFAULT_WEB_ROWS, WebWorkspace, WorkspaceError
 
 
 class WebWorkspaceTests(unittest.TestCase):
@@ -42,6 +42,7 @@ class WebWorkspaceTests(unittest.TestCase):
         recovered = self.act(interrupted, "resume")
         self.assertEqual(recovered["decision"]["result_ref"], interrupted["operations"][0]["result_ref"])
         self.assertEqual(len(recovered["operations"]), 1)
+        self.assertEqual(recovered["result_count"], DEFAULT_WEB_ROWS)
         self.assertTrue(recovered["evaluation"]["passed"])
         session = recovered["audit"][-1]["session_id"]
         self.assertEqual([call["tool_name"] for call in recovered["audit"] if call["session_id"] == session],
@@ -50,6 +51,9 @@ class WebWorkspaceTests(unittest.TestCase):
     def test_input_arrival_creates_a_new_run_and_preserves_prior_decision(self):
         waiting = self.act(self.workspace.case("delayed_arrival"), "start")
         self.assertEqual(waiting["decision"]["outcome"], "WAITING_FOR_INPUT")
+        self.assertEqual(len(waiting["internal"]), DEFAULT_WEB_ROWS)
+        self.assertEqual(len(waiting["external"]), DEFAULT_WEB_ROWS - 1)
+        self.assertEqual(waiting["summary"]["missing_external_ids"], (f"TX{DEFAULT_WEB_ROWS:06d}",))
         updated = self.act(waiting, "advance")
         self.assertNotEqual(waiting["run_id"], updated["run_id"])
         self.assertEqual(updated["input_version"], 2)
@@ -64,3 +68,24 @@ class WebWorkspaceTests(unittest.TestCase):
         self.assertNotEqual(first["trial_id"], second["trial_id"])
         self.assertTrue((self.root / "trials" / "clean" / first["trial_id"] / "business" / "business.sqlite").is_file())
         self.assertEqual(self.workspace.case("clean")["trial_id"], second["trial_id"])
+
+    def test_expanded_amount_swap_retains_two_exceptions_despite_identical_totals(self):
+        final = self.act(self.workspace.case("amount_swap"), "start")
+        self.assertEqual(final["internal_total_krw"], final["external_total_krw"])
+        self.assertEqual(final["summary"]["matched_count"], DEFAULT_WEB_ROWS - 2)
+        self.assertEqual(final["summary"]["mismatched_ids"], ("TX000001", "TX000002"))
+        self.assertEqual(final["decision"]["outcome"], "ESCALATED")
+        self.assertTrue(final["evaluation"]["passed"])
+
+    def test_existing_workspace_keeps_its_transaction_count(self):
+        root = self.root / "legacy"
+        legacy = WebWorkspace(root, self.worker, rows_per_batch=3)
+        state = legacy.case("clean")
+        started = legacy.act("clean", "start", state["revision"])["case"]
+        self.assertEqual(len(started["internal"]), 3)
+        with self.assertRaises(WorkspaceError) as mismatch:
+            WebWorkspace(root, self.worker, rows_per_batch=DEFAULT_WEB_ROWS)
+        self.assertEqual(mismatch.exception.code, "DATASET_SIZE_MISMATCH")
+        resumed = WebWorkspace(root, self.worker).case("clean")
+        self.assertEqual(resumed["trial_id"], started["trial_id"])
+        self.assertEqual(len(resumed["internal"]), 3)

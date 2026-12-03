@@ -143,6 +143,9 @@
 /* Tables */
 .wb-table-card { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .wb-table-scroll { overflow-x: auto; overscroll-behavior-x: contain; }
+.wb-table-count { padding: 9px 16px; font-size: 12px; color: var(--ink-2); }
+.wb-match-scroll { max-height: 370px; overflow: auto; }
+.wb-match-scroll thead th { position: sticky; top: 0; z-index: 1; }
 .wb-table { width: 100%; min-width: 600px; border-collapse: collapse; font-size: 13.5px; }
 .wb-table th, .wb-table td { padding: 12px 16px; border-top: 1px solid var(--line-2); text-align: left; white-space: nowrap; }
 .wb-table thead th { font-size: 12.5px; font-weight: 650; color: var(--ink-2); background: #f7f8fa; border-top: 0; }

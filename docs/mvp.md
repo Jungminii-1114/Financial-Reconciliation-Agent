@@ -7,7 +7,7 @@
 macOS 또는 Linux에서 Python 3.11 이상을 사용한다. 기본 데모에 Python 외 추가 패키지나 GPU는 필요 없다. 출력 경로는 새 디렉터리여야 한다.
 
 ```sh
-python3.11 scripts/mvp.py demo --out generated_data/mvp-demo
+python3.11 scripts/mvp.py demo --rows 30 --out generated_data/mvp-demo-30
 ```
 
 | 사례 | 확인할 관측 |
@@ -22,7 +22,7 @@ python3.11 scripts/mvp.py demo --out generated_data/mvp-demo
 
 ## 각 단계 직접 실행
 
-기본 데모를 먼저 실행하면 데이터셋과 사례별 trial이 생긴다. 아래 명령은 같은 합성 데이터에서 새 정상 사례 trial을 만든다. 실제 사례 ID는 `generated_data/mvp-demo/dataset/catalog.json`의 `clean` 항목을 확인한다. 아래 ID는 기본 seed 42의 정상 사례다.
+기본 데모를 먼저 실행하면 데이터셋과 사례별 trial이 생긴다. 아래 명령은 같은 합성 데이터에서 새 정상 사례 trial을 만든다. 실제 사례 ID는 `generated_data/mvp-demo/dataset/catalog.json`의 `clean` 항목을 확인한다. 아래 ID는 기본 seed 42, 3건 데모의 정상 사례다. `--rows 30`으로 생성했다면 카탈로그에서 해당 ID를 확인한다.
 
 ```sh
 case_id=c_336fcb8ca249
