@@ -71,6 +71,7 @@ class AdvisorTests(unittest.TestCase):
         facts.mismatched_ids = facts.duplicate_transaction_ids = facts.unsettled_transaction_ids = ()
         self.snapshot["external"] = []
         context = build_advisor_input(self.observed, self.snapshot, None)
+        self.assertEqual(context["supports"], {"INPUT_NOT_COMPLETE": ["E_BATCH", "E_TX_1"]})
         reply = {"action": "WAIT", "reason_codes": ["INPUT_NOT_COMPLETE"],
                  "evidence_refs": ["E_BATCH", "E_TX_1"], "next_checks": ["CONFIRM_RECEIPT"]}
         found = verified_advice(reply, context, "ref", "WAIT", "INPUT_NOT_COMPLETE")

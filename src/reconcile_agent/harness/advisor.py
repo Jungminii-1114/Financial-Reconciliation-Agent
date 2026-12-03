@@ -61,9 +61,9 @@ def build_advisor_input(observed, state, cutoff):
     supports = {}
     if not facts.ingestion_complete:
         supports["INPUT_NOT_COMPLETE"] = ["E_BATCH"]
-    if not facts.internal_count:
+    if facts.ingestion_complete and not facts.internal_count:
         supports["EMPTY_BATCH"] = ["E_BATCH"]
-    if summary["cutoff_passed"]:
+    if facts.ingestion_complete and summary["cutoff_passed"]:
         supports["CUTOFF_PASSED"] = ["E_BATCH"]
     if (facts.ingestion_complete and facts.internal_count and
             facts.matched_count == facts.internal_count == facts.external_count and not any(counts.values())):
@@ -98,9 +98,10 @@ def build_advisor_input(observed, state, cutoff):
         evidence[ref] = {"kind": "transaction", "transaction_id": transaction_id, "issue_codes": reasons,
                          "internal": base, "external_count": len(partners),
                          "external": [_row_view("settlement_history", row) for row in selected.values()]}
-        for reason in reasons:
-            supports.setdefault(reason, []).append(ref)
-        if not facts.ingestion_complete and "MISSING_SETTLEMENT" in reasons:
+        if facts.ingestion_complete:
+            for reason in reasons:
+                supports.setdefault(reason, []).append(ref)
+        elif "MISSING_SETTLEMENT" in reasons:
             supports["INPUT_NOT_COMPLETE"].append(ref)
     return {"binding": binding, "summary": summary, "evidence": evidence, "supports": supports}
 
@@ -117,6 +118,10 @@ def _schema(context, repair=False):
         "evidence_refs": enum_list(context["evidence"], 6),
         "next_checks": enum_list((check for action in choices for check in CHECKS_BY_ACTION[action]), 2),
     }
+    if repair and len(context["supports"]) == 1:
+        refs = next(iter(context["supports"].values()))
+        properties["reason_codes"]["maxItems"] = 1
+        properties["evidence_refs"] = enum_list(refs, len(refs)) | {"minItems": len(refs)}
     return {"type": "object", "additionalProperties": False, "required": list(properties), "properties": properties}
 
 
