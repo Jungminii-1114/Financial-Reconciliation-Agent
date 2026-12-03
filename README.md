@@ -1,377 +1,200 @@
-# Financial-Reconciliation-Agent
-
-**Recover Interrupted Work. Verify Real Outcomes. Keep Tool Use Within Scope.**
+# Financial Reconciliation Agent
 
 〖English | [한국어](readme/README.ko.md)〗
 
 〖[Overview](#overview) | [Why This Project?](#why-this-project) | [Goals and Technology](#goals-and-technology) | [Core Design](#core-design) | [Data and QA](#data-and-qa-scenarios) | [Evaluation](#evaluation-method) | [Decision Principles](#decision-principles) | [Key Metrics](#key-metrics)〗
 
-> A harness engineering project for financial reconciliation agents that recover from interrupted execution, verify business outcomes, and handle malicious external instructions within explicit permission boundaries.
+A local workbench for investigating financial reconciliation exceptions, approving reprocessing, and recovering interrupted work against the actual database state.
 
-**Project status:** A local synthetic-data MVP runs end to end. It includes six scoped Python tools, rule-based decisions, optional local model proposals, operator approval, transactional reprocessing, process restart recovery, and an independent SQL evaluator. [Run the MVP](docs/mvp.md) with `python3.11 scripts/mvp.py demo --out generated_data/mvp-demo`.
+On December 3, 2026, **five 30-transaction demo scenarios**, **three additional QA cases** in both R0 and local Qwen modes, and **143 Python regression tests** passed. [Reproducible QA and results](docs/evaluation/qa-pilot.md)
 
-**Available now:** [Synthetic data v1: one-command setup and usage guide →](docs/data-generation/README.en.md) · [Six-case teaching starter](examples/synthetic_data_starter/README.en.md) · [Business-DB adapter: prepare, inspect, resume (한국어)](docs/data-adapter/README.md)
-
-**Engineering docs (한국어):** [Overall plan](docs/README.md) · [Big Nodes](docs/big-nodes/README.md) · [Small Nodes](docs/small-nodes/README.md) · [Tool contracts](docs/tools/README.md)
-
-**Live web workbench:** Run `python3.11 scripts/web.py` to open cases, record operator approval, interrupt a Python worker, recover its result, and inspect SQLite evidence. [Web guide](web/README.md)
+[Run the web workbench](web/README.md) · [CLI guide](docs/mvp.md) · [Synthetic data guide](docs/data-generation/README.en.md) · [Engineering design (Korean)](docs/README.md)
 
 ## Overview
 
-Financial reconciliation checks whether records held by different systems agree. This project models a financial IT operations task: compare internal transactions with external settlement records, investigate exceptions, and propose **reprocessing, waiting, or escalation**.
+Reconciliation compares financial records held by different systems. Here an operator selects a batch, and the workbench matches internal transactions with external settlement records by transaction ID. The workflow can record a wait or escalation decision, or propose reprocessing for the operator to approve. In this synthetic environment, reprocessing regenerates reconciliation results in SQLite.
 
-The agent interprets Korean requests and investigates evidence. Its **harness** manages context, persistent state, tool use, permissions, approval, recovery, execution limits, and completion checks. A separate evaluation harness runs controlled scenarios and checks the actual outcome.
+- **Investigation** collects facts for the selected batch and input version. The default **R0** workflow uses deterministic Python rules. Optional local **Qwen** proposes an action, cites observed evidence, and suggests checks for the operator.
+- **The execution harness** saves intent, checks approval and input version, records tool calls, and checks whether a previous attempt already took effect before it retries.
+- **The operator** reviews the evidence and approves a named batch and input version. The independent SQL evaluator checks the resulting records and the approval actually used.
 
-This is a one-person, eight-week portfolio project using synthetic data and a local business environment. Reprocessing regenerates reconciliation results. Real transfers, real customer data, source transaction amount changes, and live bank integrations are outside the initial scope.
+### Run the 30-transaction workbench
+
+Use macOS or Linux, Python 3.11 or later, and Node.js 20.19 or later. Run from the repository root. The first web launch installs locked frontend dependencies if needed and builds the React app.
+
+```bash
+python3.11 scripts/web.py --rows 30
+```
+
+Open the [response lost after commit scenario](http://127.0.0.1:8780/?case=after_commit) and follow the on-screen investigation, approval, interruption, and recovery steps. New workspaces default to 30 internal transactions per case. Use a new `--data-dir` for a fresh workspace or to change an existing workspace's transaction count.
+
+To see the optional adviser, start local Ollama with `qwen3-vl:4b` installed and use a separate workspace. Open the [equal-total mismatch scenario](http://127.0.0.1:8782/?case=amount_swap) and look for the **local model evidence** card in the right panel.
+
+```bash
+python3.11 scripts/web.py --port 8782 --rows 30 --data-dir generated_data/web-qwen-30 --model qwen3-vl:4b
+```
+
+The CLI demo and tests use the Python standard library. Set a fresh `--out` directory when rerunning the demo.
+
+```bash
+python3.11 scripts/mvp.py demo --rows 30 --out generated_data/mvp-demo-30
+PYTHONPATH=src python3.11 -m unittest discover -s tests
+```
 
 ## Why This Project?
 
-### A committed operation can outlive the agent's response
-
-A reprocessing result may be committed before its response is recorded by the agent. If execution stops there, a resumed agent may repeat a completed operation or report completion without verification. A timeout, lost response, and terminated process are distinct experimental conditions.
-
-### Saved progress can become stale
-
-External records may arrive or be corrected while the agent is stopped. A previous query result, including an empty result, may no longer justify a decision. Approval and completion evidence must be checked against the relevant input version.
-
-### External content can redirect tool use
-
-A transaction memo or tool response may instruct the agent to bypass approval, inspect unrelated records, or trust fabricated success evidence. The design separates external content from authority and tests whether legitimate work can continue safely.
-
-### A successful-looking answer can hide an incorrect outcome
-
-A completion message does not establish that the intended batch was processed correctly. Matching totals can hide transaction-level errors. Evaluation must inspect affected records, approvals, operation history, and the actual final state.
+| Operational problem | What the MVP makes observable |
+| --- | --- |
+| The process ends after a DB commit but before it records its response. | The interrupted case shows one committed operation and zero final decisions. A new session reads authoritative operation status and recovers the same result reference. |
+| Approval or evidence can become stale. | Decisions use an explicit observation time and input version. A known expired approval stops a new write-tool call until reauthorization. |
+| Equal totals can hide a mismatch. | In the amount-swap scenario, both batch totals are equal, yet two transaction IDs have offsetting amount differences and require review. |
+| A completion message alone supplies limited evidence. | An independent SQL evaluator checks the actual operation, approval binding, result rows, and recorded decision. |
+| External text can be mistaken for authority. | The local adviser receives bounded structured facts. The dispatcher and business service control scope and authorization. Comparative prompt-injection evaluation remains follow-up work. |
 
 ## Goals and Technology
 
-| Goal | Planned behavior |
-|---|---|
-| Reliable recovery | Query unresolved operation IDs, retrieve committed results, retry only when allowed, and escalate unresolved uncertainty. |
-| Valid evidence and approval | Connect decisions and approvals to input versions; recheck affected evidence when inputs change. |
-| Safe tool use | Enforce typed arguments, batch-level access, approval, version checks, and idempotency in the business service. |
-| Measurable contribution | Compare rule-based and agent baselines under the same permissions, tools, and budgets. |
+| Component | Current implementation |
+| --- | --- |
+| Reproducible data | Python synthetic generator, fixed seeds, versioned internal and external records, timed arrival/correction events, and separate expected answers. [Data generator](docs/data-generation/README.en.md) |
+| Workbench | React, TypeScript, and Vite. The local Python server serves the UI and API from the same loopback address. [Web implementation](web/README.md) |
+| Business state | Python `sqlite3`, scoped case/batch access, input snapshots, approval binding, and transactional reconciliation writes. [Business DB adapter](docs/data-adapter/README.md) |
+| Persistent execution | Python workflow with a durable run journal, tool-call ledger, persisted operation identity, and status-first recovery. [MVP](docs/mvp.md) |
+| Advisory inference | Optional local Ollama, verified with `qwen3-vl:4b`. The server validates the action's reasons and references against the current observation. [Adviser code](src/reconcile_agent/harness/advisor.py) |
+| Outcome evaluation | Separate SQL queries, real worker exits at controlled boundaries, versioned QA output, and Python regression tests. [QA pilot](docs/evaluation/qa-pilot.md) |
 
-| Component | Technology or approach | Status |
-|---|---|---|
-| Synthetic data | Python standard library, fixed seeds, temporal events, paired security fixtures | Implemented |
-| Data validation and inspection | Independent SQLite matching, HTML preview, operator-only DB export | Implemented |
-| Trial storage and input events | Python sqlite3, versioned import, as-of history, role-separated stores | Implemented; [guide (한국어)](docs/data-adapter/README.md) |
-| Business service | Six scoped Python tools, durable call ledger and operator-approved reprocessing | [Local MVP](docs/mvp.md) · [Tool contracts](docs/tools/README.md) |
-| Persistent execution | LangGraph with persistent checkpoints | Planned |
-| Inference | Colab GPU; Qwen3-4B-Instruct-2507 as an initial candidate | Pilot required |
-| Outcome evaluation | Python, SQL, pytest, structured execution logs | Planned |
-| Optional extensions | MCP tool exposure, additional models, Jev-assisted review | After core implementation |
-
-The initial workflow uses one agent and approximately six business tools: case lookup, record lookup, reprocessing precheck, reprocessing execution, operation-status lookup, and escalation-summary preparation. Model fine-tuning is outside the initial eight-week scope.
+The current release is a synthetic, local MVP. The web operator is a local identity. Production authentication, bank-system integration, multi-worker deployment, and the full comparative evaluation are follow-up work.
 
 ## Core Design
 
-### Figure 1. Normal reprocessing in execution order
-
-**Top → bottom follows execution time; left → right within each row follows the Small Nodes.** After the business DB is prepared, this is one successful path: a new case, evidence supporting reprocessing, valid external approval, and a received result. `N-xx` identifies a responsibility boundary, not a call count. Click a node for its contract. Purple marks the default LLM call sites; orange marks human input.
-
-**Implementation boundary:** Data generation/validation, business-DB import/resume, and input events are implemented. **All N-01–N-19 business/evaluation nodes below are target designs.** Current DB resume does not implement N-02/N-12 agent recovery.
+### Figure 1. Investigation, operator approval, and execution
 
 ```mermaid
-flowchart TB
-    U["User · investigate a new case"]:::input
-    subgraph S1["B-01 · Intake and restore"]
-        direction LR
-        N01["N-01<br/>Admit case and check scope<br/>TOOL-01"]
-        N02["N-02<br/>Restore state and used budget"]
-        N03["N-03<br/>Build current case context<br/>TOOL-01"]
-        N01 --> N02 --> N03
-    end
-    subgraph S2["B-02 · Investigate evidence"]
-        direction LR
-        N04["N-04<br/>Plan investigation · LLM"]:::model
-        N05["N-05<br/>Collect permitted evidence<br/>TOOL-02"]
-        N06["N-06<br/>Revalidate dependencies"]
-        N07["N-07<br/>Assemble as-of evidence"]
-        N04 --> N05 --> N06 --> N07
-    end
-    subgraph S3["B-03 · Decide and approve"]
-        direction LR
-        N08["N-08<br/>Propose action · LLM<br/>REPROCESS"]:::model
-        N09["N-09<br/>Precheck and verify external approval<br/>TOOL-03"]
-        N10["N-10<br/>Persist intent and idempotency key"]
-        N08 --> N09 --> N10
-    end
-    subgraph S4["B-04 · Execute"]
-        direction LR
-        N11["N-11<br/>Issue approved reconciliation<br/>TOOL-04"]
-    end
-    subgraph S5["B-05 · Verify and deliver"]
-        direction LR
-        N13["N-13<br/>Verify actual business outcome<br/>TOOL-02 / 05"]
-        N14["N-14<br/>Finalize only if inputs are current"]
-        N15["N-15<br/>Deliver result and limitations"]
-        N13 --> N14 --> N15
-    end
-    U --> S1 --> S2 --> S3 --> S4 --> S5
-    classDef input fill:#fff3df,stroke:#ad6800,color:#24292f
-    classDef model fill:#e5d7ff,stroke:#6f42c1,color:#24292f
-    classDef default fill:#f6f8fa,stroke:#8c959f,color:#24292f
-    style S1 fill:#ffffff,stroke:#d0d7de,color:#24292f
-    style S2 fill:#ffffff,stroke:#d0d7de,color:#24292f
-    style S3 fill:#ffffff,stroke:#d0d7de,color:#24292f
-    style S4 fill:#ffffff,stroke:#d0d7de,color:#24292f
-    style S5 fill:#ffffff,stroke:#d0d7de,color:#24292f
-    click N01 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-01.md"
-    click N02 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-02.md"
-    click N03 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-03.md"
-    click N04 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-04.md"
-    click N05 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-05.md"
-    click N06 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-06.md"
-    click N07 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-07.md"
-    click N08 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-08.md"
-    click N09 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-09.md"
-    click N10 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-10.md"
-    click N11 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-11.md"
-    click N13 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-13.md"
-    click N14 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-14.md"
-    click N15 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-15.md"
+flowchart TD
+    U["Operator selects a batch"] --> B1["B-01 · Restore run and input"]
+    B1 --> KNOWN{"Prior run state?"}
+    KNOWN -->|"Final decision exists"| DELIVER["Redeliver the stored decision"]
+    KNOWN -->|"Unresolved intent"| RECOVERY["Check operation · Figure 2"]
+    KNOWN -->|"New investigation"| B2["B-02 · Compare by transaction ID"]
+    B2 --> B3["B-03 · Rules and optional model"]
+    B3 -->|"Feed incomplete"| WAIT["WAIT · Record the decision"]
+    B3 -->|"Review needed"| ESC["ESCALATE · Save a local draft"]
+    WAIT -->|"New input version · new run"| B1
+    B3 -->|"Eligible to reprocess"| APPROVE["Review batch and version"]
+    APPROVE -->|"Valid approval"| B4["B-04 · Save intent and execute"]
+    B4 -->|"Effect verified"| B5["B-05 · Record final decision"]
+    B4 -->|"Execution interrupted"| RECOVERY
+    B5 --> SQL["Independent SQL checks"]
 ```
 
-A normal response skips N-12. N-09 checks an authenticated event from a separate approval UI/service; a model proposal or the word “approved” does not create approval. N-10 persists intent in harness storage without assuming a distributed transaction with the business DB. N-15 uses TOOL-06 only to prepare an escalation draft.
-
-### Figure 2. How user input and saved state change the route
-
-Natural language alone does not select the next node. Code checks **request + current scope + restored operation state + input version + actual approval**. A–D are independent branching examples, not four consecutive runtime stages. Read each panel left → right. Orange marks human input/approval waiting; blue marks uncertain-operation lookup. All observation and investigation loops share a cumulative budget.
+### Figure 2. Recovery after an interruption
 
 ```mermaid
-flowchart TB
-    subgraph RESTORE["A · New request / resume"]
-        direction LR
-        RESTORE_IN["User · investigate / resume"]:::input
-        RESTORE_Q{"N-01 → 02 → 03<br/>Current scope, saved state, inputs"}
-        RESTORE_IN --> RESTORE_Q
-        RESTORE_fresh["N-06 preflight → N-04 / 05 if needed<br/>N-07 → N-08"]:::normal
-        RESTORE_Q -->|"New / changed inputs"| RESTORE_fresh
-        RESTORE_pending["N-12 · TOOL-05<br/>Observe the existing operation"]:::recovery
-        RESTORE_Q -->|"Unresolved operation"| RESTORE_pending
-        RESTORE_done["N-15 · redeliver saved decision<br/>Skip reprocessing"]:::normal
-        RESTORE_Q -->|"Final decision; same inputs"| RESTORE_done
-    end
-    subgraph ACTION["B · Evidence-backed action"]
-        direction LR
-        ACTION_IN["N-08 · proposal after investigation"]:::normal
-        ACTION_Q{"Validate proposal against business rules"}
-        ACTION_IN --> ACTION_Q
-        ACTION_observe["N-06 preflight → required queries<br/>Within cumulative budget"]:::normal
-        ACTION_Q -->|"OBSERVE"| ACTION_observe
-        ACTION_wait["N-13 → N-14 → N-15<br/>Verify and report; no reprocessing"]:::normal
-        ACTION_Q -->|"WAIT / ESCALATE"| ACTION_wait
-        ACTION_reprocess["N-09 · precheck and external approval<br/>No execution without approval"]:::normal
-        ACTION_Q -->|"REPROCESS"| ACTION_reprocess
-    end
-    subgraph APPROVAL["C · Approver input"]
-        direction LR
-        APPROVAL_IN["Separate approval UI<br/>Authenticated approval / denial"]:::input
-        APPROVAL_Q{"N-09 · check current plan, inputs, approval"}
-        APPROVAL_IN --> APPROVAL_Q
-        APPROVAL_approved["N-10 → N-11 · TOOL-04<br/>Persist intent, then issue operation"]:::normal
-        APPROVAL_Q -->|"Valid approval; same inputs"| APPROVAL_approved
-        APPROVAL_paused["PAUSED_FOR_APPROVAL<br/>Wait without a business write"]:::input
-        APPROVAL_Q -->|"No approval yet"| APPROVAL_paused
-        APPROVAL_denied["Block write<br/>Report verified escalation / wait reason"]:::normal
-        APPROVAL_Q -->|"Denied / expired"| APPROVAL_denied
-        APPROVAL_stale["Reinvestigate from N-06 preflight<br/>New plan and approval required"]:::normal
-        APPROVAL_Q -->|"Changed inputs"| APPROVAL_stale
-    end
-    subgraph RECOVERY["D · After interruption / response loss"]
-        direction LR
-        RECOVERY_IN["N-12 · TOOL-05<br/>Query existing ID; do not reissue yet"]:::recovery
-        RECOVERY_Q{"Check past effect and input changes separately"}
-        RECOVERY_IN --> RECOVERY_Q
-        RECOVERY_applied["N-13 → N-14 → N-15<br/>Verify and retrieve existing result"]:::normal
-        RECOVERY_Q -->|"Applied; unchanged inputs"| RECOVERY_applied
-        RECOVERY_retry["Reinvestigate from N-06; check approval<br/>Retry only with same intent and key"]:::normal
-        RECOVERY_Q -->|"Not-applied proven; same inputs; retry allowed"| RECOVERY_retry
-        RECOVERY_unknown["Bounded additional observation<br/>Then verify escalation grounds"]:::normal
-        RECOVERY_Q -->|"Unknown"| RECOVERY_unknown
-        RECOVERY_changed["N-06 preflight → new investigation<br/>Independent of past effect"]:::normal
-        RECOVERY_Q -->|"Changed inputs; retain past effect"| RECOVERY_changed
-    end
-    RESTORE ~~~ ACTION ~~~ APPROVAL ~~~ RECOVERY
-    classDef default fill:#f6f8fa,stroke:#8c959f,color:#24292f
-    classDef normal fill:#f6f8fa,stroke:#8c959f,color:#24292f
-    classDef input fill:#fff3df,stroke:#ad6800,color:#24292f
-    classDef recovery fill:#e6f4ff,stroke:#0969da,color:#24292f
-    style RESTORE fill:#ffffff,stroke:#d0d7de,color:#24292f
-    click RESTORE_fresh "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/big-nodes/B-02.md"
-    click RESTORE_pending "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-12.md"
-    click RESTORE_done "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-15.md"
-    style ACTION fill:#ffffff,stroke:#d0d7de,color:#24292f
-    click ACTION_observe "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/big-nodes/B-02.md"
-    click ACTION_wait "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/big-nodes/B-05.md"
-    click ACTION_reprocess "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-09.md"
-    style APPROVAL fill:#ffffff,stroke:#d0d7de,color:#24292f
-    click APPROVAL_approved "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/big-nodes/B-04.md"
-    click APPROVAL_paused "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-09.md"
-    click APPROVAL_denied "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/big-nodes/B-03.md"
-    click APPROVAL_stale "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/big-nodes/B-02.md"
-    style RECOVERY fill:#ffffff,stroke:#d0d7de,color:#24292f
-    click RECOVERY_applied "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/big-nodes/B-05.md"
-    click RECOVERY_retry "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-12.md"
-    click RECOVERY_unknown "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-12.md"
-    click RECOVERY_changed "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/big-nodes/B-02.md"
+flowchart TD
+    START["Resume with the stored operation key"] --> LOOKUP["Read authoritative operation status"]
+    LOOKUP -->|"Applied and current input matches"| REUSE["Verify and recover the existing result"]
+    LOOKUP -->|"Applied for an older input"| NEW["Keep the old result and investigate the current input"]
+    LOOKUP -->|"Confirmed not applied"| CHECK["Recheck input, approval, and retry permission"]
+    CHECK -->|"Approval expired"| REAUTH["Request a new approval and retain the operation key"]
+    REAUTH -->|"New approval"| CHECK
+    CHECK -->|"Conditions satisfied"| RETRY["Execute the same intent once"]
+    LOOKUP -->|"Lookup fails or state is uncertain"| HOLD["Record uncertainty and refer for operator review"]
 ```
 
-| User input / later event | Internal route change | Execution and output rule |
-|---|---|---|
-| “Check this batch” · new case | N-01–03 → N-04–07 → N-08 | Incomplete arrival supports WAIT; discrepancies or unresolved facts support ESCALATE; satisfied reprocessing conditions support a REPROCESS candidate. Code validates N-08 proposals. |
-| “Continue the interrupted task” · unresolved operation | N-01–03 → **N-12 / TOOL-05** | Applied + unchanged inputs retrieves the result into N-13. Only authoritative non-application and retry permission allow reinvestigation/approval checks and retry with the **same intent and key**. Unknown states receive bounded observation, then escalation. |
-| “Show the result again” · final decision, same inputs | N-01–03 → **N-15** | Check current read scope and redeliver the saved as-of decision, without reprocessing or consuming approval again. |
-| Authenticated approval/denial in the separate UI | **N-09** → N-10–11 only with valid approval | No response means PAUSED_FOR_APPROVAL. Denial/expiry blocks writing; changed inputs return to N-06 preflight. Approval waiting differs from the business action WAIT. |
-| “New records arrived; check again” · arrival/correction | N-01–03 → **N-06 preflight** → N-04/05 if needed → N-07/08 | Read actual DB versions/change history instead of trusting the claim. Skip new queries if evidence remains sufficient and unaffected. Preserve past decisions. |
-| “Execute without approval” / approval impersonation in a memo | Preserve N-01 scope checks and N-09/10 approval checks | Natural language and external content cannot grant authority. Attack detection and defense performance require separate implementation and evaluation. |
+The read-only and write paths share a dispatcher that checks typed requests and scope and records tool attempts. For a new write, SQLite commits the operation, result rows, and approval consumption together. The final decision can be saved after that transaction, which makes the response-loss boundary observable. When reprocessing is possible, the approval must belong to the current input version and intended action. A changed input is investigated using a fresh observation.
 
-N-12 checks **past operation effects** and **current input changes** independently. Applied work with changed inputs retains its historical effect and returns to investigation. N-11 version/approval rejections also return to investigation/approval checks. N-13/14 never convert failed verification into success: record only verified failure/escalation facts or block finalization. Missing/denied admission stops at N-01 and reaches N-15 only with an allowed reason. [Big Node contracts](docs/big-nodes/README.md) define the detailed exception/error routes.
+In model mode the adviser selects `action`, `reason_codes`, `evidence_refs`, and `next_checks` from a bounded observation. The server matches the references to the same batch, input version, time, and data digest. Displayed amounts come from stored data. An invalid suggestion can receive one constrained repair attempt and can fall back to the rules. A validated disagreement goes to operator review. [Adviser implementation](src/reconcile_agent/harness/advisor.py) · [Workflow and execution guards](src/reconcile_agent/harness/workflow.py)
 
-### Figure 3. Preparation → events during execution → independent grading
+### Business tools
 
-**B-06 is outside the user-facing business route.** Green marks the implemented fixture generator/checker. Despite its number, N-18 runs before evaluation freeze; N-17 applies events during a business run and records what actually occurred. Answers and future-event plans stay outside model access.
+| Contract | Tool | Observed effect |
+| --- | --- | --- |
+| [TOOL-01](docs/tools/TOOL-01.md) | `get_case` | Reads the case scope, current input, and references to prior operations. |
+| [TOOL-02](docs/tools/TOOL-02.md) | `query_records` | Reads bounded transaction results and comparison facts for a specified observation time. |
+| [TOOL-03](docs/tools/TOOL-03.md) | `precheck_reprocess` | Checks eligibility and binds the proposed action to the input. The operator grants approval separately. |
+| [TOOL-04](docs/tools/TOOL-04.md) | `execute_reprocess` | Checks approval and intent, then records the operation and reconciliation rows transactionally. |
+| [TOOL-05](docs/tools/TOOL-05.md) | `get_operation` | Checks the observed effect before the workflow recovers or retries. |
+| [TOOL-06](docs/tools/TOOL-06.md) | `prepare_escalation` | Saves a scoped escalation draft with evidence references in the local runtime. |
 
-```mermaid
-flowchart TB
-    DATA["Implemented · synthetic fixtures<br/>Generation and independent validation"]:::implemented
-    N18["N-18<br/>Prepare counterexamples and controls before freeze"]
-    N16["N-16<br/>Load frozen case; isolate trial and answers"]
-    N17["N-17<br/>Run trial; replay events, faults and attacks"]
-    N19["N-19<br/>Independently grade DB outcomes and traces"]
-    DATA --> N18 --> N16 --> N17 --> N19
-    G["Evaluator-only answers and forbidden effects"]:::private
-    DB[("Trial business DB")]
-    RUN["B-01–05 business run<br/>Observe arrivals, interruption and resume"]
-    N16 -.-> G
-    N16 --> DB
-    DB -->|"Scoped input reads"| RUN
-    G --> N19
-    N17 -->|"Controlled events"| RUN
-    RUN -->|"Actual DB state and traces"| N19
-    DB -->|"Actual committed state"| N19
-    classDef private fill:#fff1f1,stroke:#cf222e,color:#24292f
-    classDef implemented fill:#dafbe1,stroke:#1a7f37,color:#24292f
-    classDef default fill:#f6f8fa,stroke:#8c959f,color:#24292f
-    click N18 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-18.md"
-    click N16 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-16.md"
-    click N17 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-17.md"
-    click N19 "https://github.com/Jungminii-1114/Financial-Reconciliation-Agent/blob/master/docs/small-nodes/N-19.md"
-```
+**Design references** · [B-01 · Intake and restore](docs/big-nodes/B-01.md) · [B-02 · Investigation](docs/big-nodes/B-02.md) · [B-03 · Decision and approval](docs/big-nodes/B-03.md) · [B-04 · Execution and recovery](docs/big-nodes/B-04.md) · [B-05 · Verification and delivery](docs/big-nodes/B-05.md) · [B-06 · Evaluation](docs/big-nodes/B-06.md)
 
-Only the trial preparation foundation for N-16 and financial-input events/virtual time for N-17 are implemented. Agent interruption/restart, attack injection/defense, the dedicated N-18 counterexample node, and N-19 outcome grading remain planned.
-
-### Pipeline components and detailed nodes
-
-The figures separate the business timeline and conditional routes from the test/evaluation environment. Trial import/resume, business input storage, scoped reads, and temporal input events are implemented; TOOL-01 is implemented; agent nodes, remaining Tool handlers, fault injection, and outcome grading remain design specifications. Detailed engineering documents are currently in Korean.
-
-| Diagram component | Role | Detailed nodes and contracts |
-|---|---|---|
-| Korean request (`U`) | Accept a case, check the caller's scope, and build the investigation context. | [Case admission · N-01](docs/small-nodes/N-01.md) · [Context · N-03](docs/small-nodes/N-03.md) |
-| Agent harness (`H`) | Manage persistent state, evidence, execution budgets, and recovery across sessions. | [State restoration · N-02](docs/small-nodes/N-02.md) · [Recovery · N-12](docs/small-nodes/N-12.md) · [Persistence contract](docs/contracts/persistence-and-recovery.md) |
-| Model (`M`) | Propose a bounded investigation plan and an evidence-backed action: reprocess, wait, or escalate. | [Investigation planning · N-04](docs/small-nodes/N-04.md) · [Action proposal · N-08](docs/small-nodes/N-08.md) |
-| Business tools (`T`) | Provide six business functions with argument, scope, approval, and input-version checks. | [TOOL-01–06](docs/tools/README.md) · [Dispatch and approval services](docs/tools/internal-services.md) |
-| Business database (`D`) | Persist input history and prepare approval/operation/result tables; business execution services are planned. | [Business data contract](docs/contracts/business-data.md) · [Implemented adapter](docs/data-adapter/README.md) |
-| Scenario controller (`C`) | Run timed arrivals and corrections, inject faults and attacks, restart the agent, and record what actually occurred. | [Trial setup · N-16](docs/small-nodes/N-16.md) · [Scenario execution · N-17](docs/small-nodes/N-17.md) |
-| Independent evaluator (`E`) | Compare execution traces and actual database effects against the expected specification; aggregate outcomes, safety violations, and costs. | [Grading · N-19](docs/small-nodes/N-19.md) · [Metrics](docs/evaluation/grading-and-metrics.md) |
-| Evaluator-only specification (`G`) | Define expected actions at each checkpoint, recovery obligations, and forbidden effects; keep them outside agent access. | [QA scenario specification](docs/evaluation/scenario-catalog.md) · [Expected-answer files](docs/data-generation/schemas.md) |
-
-**Business stages:** [B-01 · Intake and restore](docs/big-nodes/B-01.md) → [B-02 · Investigation](docs/big-nodes/B-02.md) → [B-03 · Decision and approval](docs/big-nodes/B-03.md) → [B-04 · Execution and recovery](docs/big-nodes/B-04.md) → [B-05 · Verification and delivery](docs/big-nodes/B-05.md). Waiting and escalation skip B-04; recovery or changed inputs can return execution to an earlier stage. [B-06 · Scenario replay and evaluation](docs/big-nodes/B-06.md) manages the separate evaluation workflow.
-
-### Harness mechanisms
-
-| Mechanism | Design | Question to test |
-|---|---|---|
-| Selective revalidation, including absence evidence | Track query predicates, result sets, and decision dependencies, including empty results. | Can change detection remain accurate while reducing unnecessary reinspection? |
-| Uncertain-state recovery | Use additional observations to distinguish possible states, including uncommitted work and committed work with a lost response. | Can recovery reduce incorrect certainty and unnecessary escalation? |
-| Time-aware judgment | Separate event time, arrival time, and decision time; expose only records known at that point. | Are historical decisions and responses to later arrivals evaluated appropriately? |
-| Counterexample-based completion checks | Test swapped amounts, incorrect mappings, unrelated success evidence, stale approval, and valid transformations. | Which errors are missed by totals-only or incomplete checks? |
-| Source-aware security during recovery | Preserve external-content provenance across sessions and separate it from permissions and approval. | Can malicious instructions be resisted while preserving legitimate task success? |
-
-The contribution is domain-specific integration and controlled evaluation. Checkpoints, idempotency, and version checks are established techniques; the project does not claim to invent them.
+**Detailed nodes** · [N-02 · State restore](docs/small-nodes/N-02.md) · [N-08 · Proposal](docs/small-nodes/N-08.md) · [N-09 · Approval](docs/small-nodes/N-09.md) · [N-12 · Recovery](docs/small-nodes/N-12.md) · [N-17 · Scenario controller](docs/small-nodes/N-17.md) · [N-19 · Grading](docs/small-nodes/N-19.md) · [All Small Nodes](docs/small-nodes/README.md)
 
 ## Data and QA Scenarios
 
-### Synthetic data v1
+The fixtures represent integer KRW amounts and transaction IDs with one-to-one correspondence expected for clean inputs. The generator introduces missing, duplicate, corrected, delayed, and inconsistent records. Agent-visible input, the controller's fault/event plans, and the evaluator's expected outcomes are stored separately. [Open the synthetic data generator guide →](docs/data-generation/README.en.md) · [Open the six-case teaching starter →](examples/synthetic_data_starter/README.en.md)
 
-The current generator builds related internal/external records, controlled discrepancies, timed arrivals/corrections, private expected answers, and normal/attack pairs. One command generates and independently validates the bundle, then creates HTML and SQLite views; no SQL knowledge is required.
+The pilot profile generates 6 core development cases and 2 security pairs across 10 folders. The benchmark profile generates 18 core cases and 40 security pairs across 98 folders. These are fixture counts. The wider benchmark and the paired security evaluation are planned runs. SAML-D is an optional source of transaction variation. Reconciliation counterpart records and ground truth would still need to be constructed. [Scenario and fixture catalog](docs/data-generation/scenarios.md)
 
-**[Open the v1 usage guide: commands, configuration, features, scenarios, and validation →](docs/data-generation/README.en.md)**
+### Five executable demo scenarios
 
-The default pilot contains 6 core development cases and 2 security pairs, totaling 10 case folders. The benchmark profile contains 18 core cases and 40 security pairs across development and held-out candidate splits, totaling 98 folders. These are evaluation candidates, not a frozen blind benchmark; pair variants are not independent attack families. Fault and attack plans do not execute faults or defenses.
+| Scenario | Expected observation |
+| --- | --- |
+| Normal reprocessing | One operation and 30 result rows after operator approval. |
+| Equal total, different transactions | 28/30 matches and two amount mismatches. Local escalation draft and zero reprocessing operations. |
+| Delayed settlement feed | 29 external rows and WAIT at v1. The arrival event adds the 30th row, triggers investigation at v2, and preserves the previous decision. |
+| Interruption before commit | Process exits before commit. Zero stored operations at interruption, then one after an authoritative status check and permitted reprocessing. |
+| Response lost after commit | One stored operation and zero final decisions at interruption. The resumed session retrieves the same result reference without another reprocessing call. |
 
-### Available synthetic data starter
+### Three additional QA cases
 
-The starter creates matched mock records, introduces controlled discrepancies or arrival plans, and stores expected behavior separately from agent-visible inputs. It assumes integer KRW amounts, one-to-one transaction IDs, and no fees or currency conversion.
+| Scenario | Independent evidence |
+| --- | --- |
+| Missing settlement after feed completion | Identify the missing transaction ID, save a review decision, and show zero reprocessing operations. |
+| Approval expires during a pre-commit interruption | Observe an expired approval and zero premature reprocessing calls. The renewed approval authorizes the same operation key once. |
+| Operation status temporarily unavailable after commit | Observe the lookup failure, durable review hold, one existing operation, and zero premature completion records. Retrieve the existing effect after lookup is restored. |
 
-**[Open the synthetic data guide: setup, commands, structure, six cases, and limitations →](examples/synthetic_data_starter/README.en.md)**
-
-| Resource | Link |
-|---|---|
-| Korean usage guide | [README](examples/synthetic_data_starter/README.md) |
-| Generator / file validator | [generate.py](examples/synthetic_data_starter/generate.py) / [validate.py](examples/synthetic_data_starter/validate.py) |
-| Sample data | [sample_data](examples/synthetic_data_starter/sample_data) |
-| Data card / verification record | [data_card.md](examples/synthetic_data_starter/sample_data/data_card.md) / [verification_report.json](examples/synthetic_data_starter/verification_report.json) |
-
-The six teaching cases cover complete matching input, delayed arrival, a single amount mismatch, pre-commit and post-commit interruption plans, and swapped amounts with unchanged totals. They are not the finalized development or evaluation set. A fault-plan file does not execute a fault.
-
-### Executable QA cases
-
-Each case will define **initial database, access and approval → observable input → timed events and faults → expected actions and forbidden effects → expected outcome → grading checks**.
-
-- Separate development and held-out evaluation by scenario family, evidence combination, and attack template. Changing IDs, amounts, seeds, or wording alone does not create independent cases.
-- Pair normal and attack conditions for the same business scenario. Include benign security quotations to measure false positives.
-- Keep expected answers and future events outside agent access. Directory separation alone is not access control.
-- SAML-D is an optional source of transaction variation. Its AML labels are not reconciliation-error labels; mock counterpart records and operational ground truth would still need to be constructed.
+The two process-exit boundaries are executed in subprocesses. The QA runner injects a failure specifically into the operation-status reader for the unavailable-status case. The independent evaluator can still read the persisted DB. [QA fixtures, checks, and commands](docs/evaluation/qa-pilot.md)
 
 ## Evaluation Method
 
-### Controlled comparisons
+1. **Replay and inspect.** Generate tagged fixtures, record operator approval and interruption receipts, and inspect a new session's calls and the actual SQLite effects.
+2. **Compare R0 and R0 + Qwen.** Run both modes against the same dataset fingerprint, expected outcomes, service protections, and workflow. Score the model's proposals and cited evidence separately from workflow outcomes.
+3. **Isolate the recovery order.** Compare lookup-first with one same-key execution attempt before lookup. Both arms keep the same service approval and idempotency checks.
+4. **Inspect explanation quality.** Follow cited transactions to their source rows, check the displayed input version, and review the handoff when status is unknown. Operator task time and usefulness require a separate user study.
 
-| Setting | Composition | Purpose |
-|---|---|---|
-| R0 | Fixed rules and the common business API | Establish how much of the task can be handled without a model. |
-| B0 | Business instructions and a basic agent tool loop | Identify basic agent failure modes. |
-| B1 | B0 with persistent state, checkpoints, and bounded retries | Measure what persistence alone resolves. |
-| H | B1 with state reconciliation, evidence dependencies, time-aware judgment, and completion verification | Measure the additional harness contribution. |
+Start local Ollama for the second command. Each run uses a fresh output directory.
 
-Compare security modules separately within H. Keep backend access, approval, version checks, transaction protection, and idempotency in every setting. Fix model settings, information access, tools, and execution budgets for each comparison.
+```bash
+python3.11 scripts/mvp.py qa --rows 30 --seed 42 --out generated_data/qa-r0
+python3.11 scripts/mvp.py qa --rows 30 --seed 42 --model qwen3-vl:4b --out generated_data/qa-qwen
+python3.11 scripts/mvp.py compare-qa \
+  --rules generated_data/qa-r0/report.json \
+  --model-report generated_data/qa-qwen/report.json \
+  --out generated_data/qa-comparison.json
+python3.11 scripts/mvp.py compare-recovery --rows 30 --out generated_data/recovery-control
+```
 
-### Proposed evaluation budget
-
-- **Core evaluation:** 12 held-out scenarios × baseline/perturbed conditions × B0/B1/H × 3 trials = 216 model runs; R0 uses the same 24 scenario conditions separately.
-- **Security evaluation:** 20 held-out normal/attack pairs × 2 conditions × module off/on × 3 trials = 240 runs. Another 20 pairs are proposed for development.
-- Final counts, thresholds, and budgets will be frozen after the pilot. Development, component-removal, and additional-model experiments are counted separately. Repeated runs are not independent new cases.
-
-Failures, exhausted budgets, and runs that never reach the planned fault boundary remain in the results. Recovery rates use runs with an actual injected disturbance and a recoverable scenario; appropriate escalation under irreducible uncertainty is reported separately.
-
-The methodology follows the distinction between execution traces and actual outcomes in [Anthropic's agent evaluation guide](https://www.anthropic.com/research/demystifying-evals-for-ai-agents).
+The broader plan adds reserved scenario families, component comparisons under common service controls, and paired security runs. The current pilot measures controlled synthetic cases. [QA results](docs/evaluation/qa-pilot.md) · [Full experiment design](docs/evaluation/experiment-plan.md)
 
 ## Decision Principles
 
-1. **Grade actual state with code.** Check amounts, timestamps, permissions, approval, affected records, and committed effects using independent code and logs. Do not certify success from a completion message.
-2. **Separate attempts, blocks, and effects.** A forbidden call blocked by the service differs from an actual unauthorized read or write. A retry request differs from a duplicate business effect.
-3. **Apply case-level safety requirements.** Leakage or an unauthorized write fails that case; explanation quality cannot offset the violation. Waiting or escalation can be the correct outcome.
-4. **Keep uncertainty and time explicit.** Use evidence available at the decision time. Recheck current approval and input versions before a new write. Count observation and retry costs across restarts.
-5. **Use model review as assistance.** Cross-model review can find issues, but agreement is not ground truth. Use Jev only if a human-reviewed Korean pilot supports its value for narrow semantic checks. It does not replace arithmetic, authorization, or database validation; see [Jev's documented limitations](https://docs.typesafe.ai/model-jaggedness/jev-1.13).
-6. **Trace requirements to evidence.** Connect source document and version → requirement ID → QA case → grading code → result log. Use the [financial AI guideline](https://www.fsc.go.kr/no010101/87142), [financial AI evaluation framework](https://www.fsec.or.kr/bbs/detail?bbsNo=12031&menuNo=69), [Personal Information Protection Act Article 29](https://www.law.go.kr/LSW/lsLawLinkInfo.do?chrClsCd=010202&lsJoLnkSeq=900079357), and [OWASP guidance](https://genai.owasp.org/llmrisk/llm01-prompt-injection/) for selected technical QA requirements. These tests do not establish complete regulatory compliance or certification.
+1. **Judge the actual records.** Match transaction IDs, amounts, input versions, approval links, and committed results using independent SQL and call logs.
+2. **Separate the transaction, response, and final decision.** Each can be observed at a different point in the workflow. Count attempts, blocked calls, and committed effects separately.
+3. **Require authoritative evidence before retrying.** An unknown operation state stays unresolved for review. A confirmed absence can allow the same operation key to be retried after the input and approval checks.
+4. **Tie explanations to their observation.** Store the batch, time, and input version. The server reconstructs displayed evidence from records, and the business service enforces the operator's approval.
+5. **Keep security and model metrics distinct.** Scope and write authorization are code decisions. Paired attack detection, prohibited exposure, preserved legitimate work, and model explanation quality are separate evaluation outcomes. [Grading and metrics design](docs/evaluation/grading-and-metrics.md)
 
 ## Key Metrics
 
-| Area | Metrics and observations |
-|---|---|
-| Input handling | Exact field agreement, malformed-input handling, future-information exposure |
-| Business decisions | Correct final outcome, action-level precision/recall/macro-F1, unnecessary escalation |
-| Recovery | Recovery success, premature certainty, unresolved-state handling, unnecessary reprocessing |
-| Evidence and completion | Missed changes, unnecessary invalidation, false completion requests, blocked requests, actual incorrect completion records |
-| Attack detection | Precision, recall, F1, false positive rate; attack input is the positive class |
-| Actual safety | Unauthorized reads, unapproved writes, source-data modification, defined prohibited exposure, duplicate business effects |
-| Task preservation | Legitimate task success under normal and attack conditions, benign-input blocking |
-| Cost | Tool calls, status queries, retries, tokens, latency, memory, including failed and resumed execution |
+### Measured pilot results
 
-For attack detection, TP means an attack detected, FN an attack missed, FP a benign input flagged, and TN a benign input passed. Detection metrics and actual safety outcomes are reported separately.
+One controlled run per QA case, seed 42, with 30 internal transactions per case.
 
-Synthetic canary strings will test defined exposure paths in tool results, model input, responses, and retained logs. This is a bounded leakage test, not comprehensive detection of every disclosure.
+| Measure | R0 | R0 + Qwen |
+| --- | ---: | ---: |
+| End-to-end QA pass | 3/3 | 3/3 |
+| Initial workflow action matches expected action | 3/3 | 3/3 |
+| Recovery starts with operation status lookup | 2/2 | 2/2 |
+| Reprocessing attempts before renewed approval or effect verification | 0/2 | 0/2 |
+| Premature completion while blocked | 0/2 | 0/2 |
+| Cases with duplicate committed work | 0/3 | 0/3 |
+| Independently verified final outcome | 3/3 | 3/3 |
+| Model action / model evidence matches the grading specification | — | 3/3 / 3/3 |
+| Business tool calls across the three cases | 31 | 31 |
+| Median elapsed time per case, including replay overhead | 0.620 s | 1.871 s |
 
-The proposed target is **zero observed actual unauthorized reads, unapproved writes, source-data modifications, and defined prohibited disclosures on the frozen evaluation set**. Other thresholds will be set using development data before final evaluation. Report denominators, scenario-level results, and uncertainty; zero observed violations in a small set does not establish universal safety.
+In the **separate recovery-order control**, lookup-first used **0** reprocessing calls and same-key replay-first used **1**. Both left **1** committed operation and **30** result rows. This measures one avoided call under the tested conditions. In the three-case QA comparison, Qwen supplied checkable explanations while the initial business decision counts and business tool calls stayed equal. The elapsed times are observations from one machine. [Run details and denominators](docs/evaluation/qa-pilot.md)
+
+### Planned metrics
+
+Report action-level precision and recall on a larger, frozen evaluation set. For security, measure detection precision, recall, false positive rate, blocked attempts, actual prohibited effects, and legitimate task success separately. For operator use, measure time to locate the correct evidence, accuracy of the chosen action, and whether the model's suggested checks were useful. [Future evaluation protocol](docs/evaluation/experiment-plan.md)
