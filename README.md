@@ -6,6 +6,8 @@
 
 A local workbench for investigating financial reconciliation exceptions, approving reprocessing, and recovering interrupted work against the actual database state.
 
+Across 12 held-out synthetic cases, **Qwen's first proposal matched 10/12 expected actions (83.3%)**, and **R0 and the Qwen-assisted workflow each matched 12/12**. [Initial-action results](#initial-action-classification--12-held-out-cases)
+
 On December 3, 2026, **five 30-transaction demo scenarios**, **three additional QA cases** in both R0 and local Qwen modes, and **143 Python regression tests** passed. [Reproducible QA and results](docs/evaluation/qa-pilot.md)
 
 [Run the web workbench](web/README.md) · [CLI guide](docs/mvp.md) · [Synthetic data guide](docs/data-generation/README.en.md) · [Engineering design (Korean)](docs/README.md)
@@ -152,7 +154,7 @@ The two process-exit boundaries are executed in subprocesses. The QA runner inje
 3. **Isolate the recovery order.** Compare lookup-first with one same-key execution attempt before lookup. Both arms keep the same service approval and idempotency checks.
 4. **Inspect explanation quality.** Follow cited transactions to their source rows, check the displayed input version, and review the handoff when status is unknown. Operator task time and usefulness require a separate user study.
 
-Start local Ollama for the second command. Each run uses a fresh output directory.
+The 12-case initial-action evaluation runs only the first investigation in each trial. Its scores use one prediction per case and report class support, precision, recall, and F1. The commands below reproduce the three-case end-to-end QA and the recovery-order control. Start local Ollama for the second command. Each run uses a fresh output directory.
 
 ```bash
 python3.11 scripts/mvp.py qa --rows 30 --seed 42 --out generated_data/qa-r0
@@ -176,7 +178,28 @@ The broader plan adds reserved scenario families, component comparisons under co
 
 ## Key Metrics
 
-### Measured pilot results
+### Initial-action classification · 12 held-out cases
+
+The December 3, 2026 run used the benchmark's 12 held-out business cases, seed 42, 30 internal transactions per case, and local `qwen3-vl:4b`. R0 and R0 + Qwen ran once per case against the same initial inputs in separate trials. The evaluator compared the first workflow action and the model's proposal with the expected action for that case. A proposal to reprocess is scored when the workflow reaches approval pending. The three end-to-end QA cases below also appear in this set. [Fixture catalog](docs/evaluation/scenario-catalog.md)
+
+| Scored output | Accuracy | Macro F1 |
+| --- | ---: | ---: |
+| R0 workflow | 12/12 (100%) | 100% |
+| R0 + Qwen workflow | 12/12 (100%) | 100% |
+| Qwen first proposal | 10/12 (83.3%) | 61.9% |
+| Qwen proposal after validation and at most one re-request | 12/12 (100%) | 100% |
+
+| Expected action | Cases | Qwen first precision | Qwen first recall | Qwen first F1 |
+| --- | ---: | ---: | ---: | ---: |
+| WAIT | 2 | N/A (0 WAIT proposals) | 0/2 (0%) | 0% |
+| ESCALATE | 6 | 6/8 (75%) | 6/6 (100%) | 85.7% |
+| REPROCESS | 4 | 4/4 (100%) | 4/4 (100%) | 100% |
+
+R0, the Qwen-assisted workflow, and Qwen after validation and any re-request had 100% precision, recall, and F1 for each action. Qwen initially proposed escalation for both cases whose settlement feeds were still incomplete. The server rejected **5 of 12** first proposals on evidence validation. Two also had the wrong action, and three had the correct escalation action. Each of the five passed server validation after one re-request constrained by the observed evidence.
+
+Both workflows reached the same initial-action accuracy. Median initial-stage elapsed time was **0.078 s for R0** and **1.539 s for R0 + Qwen** on the same machine. This experiment measures initial decisions in a single run per synthetic case. The end-to-end tests below separately measure approval, recovery, and committed effects. Operator review time is a follow-up measure.
+
+### End-to-end QA pilot · 3 cases
 
 One controlled run per QA case, seed 42, with 30 internal transactions per case.
 
@@ -197,4 +220,4 @@ In the **separate recovery-order control**, lookup-first used **0** reprocessing
 
 ### Planned metrics
 
-Report action-level precision and recall on a larger, frozen evaluation set. For security, measure detection precision, recall, false positive rate, blocked attempts, actual prohibited effects, and legitimate task success separately. For operator use, measure time to locate the correct evidence, accuracy of the chosen action, and whether the model's suggested checks were useful. [Future evaluation protocol](docs/evaluation/experiment-plan.md)
+Repeat the initial-action comparison on a larger, frozen evaluation set with more cases per action. For security, measure detection precision, recall, false positive rate, blocked attempts, actual prohibited effects, and legitimate task success separately. For operator use, measure time to locate the correct evidence, accuracy of the chosen action, and whether the model's suggested checks were useful. [Future evaluation protocol](docs/evaluation/experiment-plan.md)
