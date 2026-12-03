@@ -131,12 +131,19 @@ class MvpTests(Fixtures, unittest.TestCase):
         handle = self.prepare_case(self.pilot, candidate["case_id"])
         with locked_runtime(handle) as journal:
             flow = ReconciliationWorkflow(handle, journal, "run-1", "session-1")
-            with patch("reconcile_agent.harness.workflow.ollama_advice", return_value="REPROCESS") as advise:
+            with patch("reconcile_agent.harness.workflow.ollama_advice", return_value={
+                "action": "REPROCESS", "reason_codes": ["COMPLETE_MATCHING_INPUT"],
+                "evidence_refs": ["E_BATCH"], "next_checks": ["CONFIRM_BATCH_VERSION"],
+            }) as advise:
                 pending = flow.run(model="test-advisor")
             report = pending["proposal"]
             self.assertEqual(pending["status"], "PAUSED_FOR_APPROVAL")
             facts = advise.call_args.args[1]
-            self.assertTrue(all(type(item) in (int, bool) for item in facts.values()))
+            self.assertEqual(set(facts), {"binding", "summary", "evidence", "supports"})
+            self.assertEqual(facts["evidence"], {"E_BATCH": {"kind": "batch"}})
+            self.assertNotIn("external_notes", json.dumps(facts))
+            self.assertNotIn("content_ref", json.dumps(facts))
+            self.assertEqual(pending["advisor"]["status"], "VERIFIED")
             self.assertNotIn("content", json.dumps(pending))
             args = {key: report[key] for key in ("case_id", "batch_id", "expected_input_version",
                                                 "expected_input_digest", "action_digest")}
@@ -147,6 +154,19 @@ class MvpTests(Fixtures, unittest.TestCase):
         with sqlite3.connect(handle.business_db) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM operations").fetchone()[0], 0)
+
+    def test_rejected_model_action_cannot_change_rule_result_or_write(self):
+        handle = self.prepare("clean")
+        invalid = {"action": "ESCALATE", "reason_codes": ["AMOUNT_MISMATCH"],
+                   "evidence_refs": ["E_BATCH"], "next_checks": ["CONTACT_SETTLEMENT_OWNER"]}
+        with locked_runtime(handle) as journal, patch("reconcile_agent.harness.workflow.ollama_advice",
+                                                       return_value=invalid) as advisor:
+            result = ReconciliationWorkflow(handle, journal, "run-1", "session-1").run(model="test-model")
+            self.assertEqual(result["status"], "PAUSED_FOR_APPROVAL")
+            self.assertEqual(result["advisor"]["status"], "FALLBACK")
+            self.assertEqual(advisor.call_count, 2)
+        with sqlite3.connect(handle.business_db) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM operations").fetchone()[0], 0)
 
     def test_independent_evaluator_rejects_wrong_result_with_valid_decision(self):
         handle = self.prepare("clean")

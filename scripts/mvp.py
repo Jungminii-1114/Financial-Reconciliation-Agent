@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from reconcile_agent.business.errors import AdapterError
 from reconcile_agent.business.input_digest import utc_time
 from reconcile_agent.evaluation.mvp import evaluate
+from reconcile_agent.evaluation.qa_metrics import compare_qa_reports
+from reconcile_agent.evaluation.qa_pilot import run_qa_pilot, run_recovery_control
 from reconcile_agent.harness.journal import locked_runtime
 from reconcile_agent.harness.workflow import ReconciliationWorkflow
 from reconcile_agent.synthetic.config import DatasetConfig
@@ -114,6 +116,18 @@ def main():
     demo.add_argument("--out", type=Path, required=True)
     demo.add_argument("--rows", type=int, default=3, help="internal transactions per case (default: 3)")
     demo.add_argument("--model", help="optional installed local Ollama model")
+    qa = sub.add_parser("qa", help="execute and score three held-out candidate fixture families")
+    qa.add_argument("--out", type=Path, required=True)
+    qa.add_argument("--model", help="optional installed local Ollama model")
+    qa.add_argument("--rows", type=int, default=30)
+    qa.add_argument("--seed", type=int, default=42)
+    comparison = sub.add_parser("compare-qa", help="compare paired R0 and model QA reports")
+    comparison.add_argument("--rules", type=Path, required=True)
+    comparison.add_argument("--model-report", type=Path, required=True)
+    comparison.add_argument("--out", type=Path, required=True)
+    recovery = sub.add_parser("compare-recovery", help="compare lookup-first with a protected same-key replay")
+    recovery.add_argument("--out", type=Path, required=True)
+    recovery.add_argument("--rows", type=int, default=30)
     for name in ("prepare", "run", "approve", "advance", "evaluate", "inspect"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--trial", type=Path, required=True)
@@ -145,6 +159,12 @@ def main():
     try:
         if args.command == "demo":
             result = _demo(args.out, args.model, args.rows)
+        elif args.command == "qa":
+            result = run_qa_pilot(args.out, Path(__file__), model=args.model, rows=args.rows, seed=args.seed)
+        elif args.command == "compare-qa":
+            result = compare_qa_reports(args.rules, args.model_report, args.out)
+        elif args.command == "compare-recovery":
+            result = run_recovery_control(args.out, Path(__file__), rows=args.rows)
         elif args.command == "prepare":
             handle = prepare_trial(args.dataset, args.case, args.trial_id, args.trial, RunnerConfig(args.principal))
             result = {"status": "READY", **handle.agent_admission()}

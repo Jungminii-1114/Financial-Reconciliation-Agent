@@ -14,6 +14,7 @@ from .business.connection import connect, transaction
 from .business.input_digest import fingerprint
 from .business.reconciliation import compare_records
 from .evaluation.mvp import evaluate
+from .harness.advisor import current_advice
 from .synthetic.config import DatasetConfig
 from .synthetic.files import read_json
 from .synthetic.generator import generate_dataset
@@ -140,6 +141,10 @@ class WebWorkspace:
             stage, available = "FINAL", []
             if state["id"] == "delayed_arrival" and version == 1 and decision["outcome"] == "WAITING_FOR_INPUT":
                 available.append("advance")
+        elif run.get("recovery_hold"):
+            stage, available = "INTERRUPTED", ["resume"]
+        elif run.get("approval_block") and run.get("proposed") and not approved:
+            stage, available = "PAUSED_FOR_APPROVAL", ["approve"]
         elif run.get("intent") and outstanding and (outstanding["status"] == "RESERVED"
               or (ops and ops[-1]["input_version"] == version)):
             stage, available = "INTERRUPTED", ["resume"]
@@ -150,6 +155,8 @@ class WebWorkspace:
         else:
             stage, available = "READY", ["run"]
         summary = compare_records(snapshot)
+        model_explanation = current_advice(run.get("advice"), {**batch, "case_id": handle.case_id, "batch_id": handle.batch_id},
+                                           snapshot["as_of"])
         visible_rows = ("transaction_id", "amount_krw", "currency", "status", "row_revision")
         return {**state, "stage": stage, "available": [*available, "start"], "trial_id": handle.trial_id,
                 "batch_id": handle.batch_id, "run_id": run_id, "as_of": snapshot["as_of"],
@@ -160,7 +167,10 @@ class WebWorkspace:
                 "internal": [{field: r[field] for field in visible_rows} for r in snapshot["internal"]],
                 "external": [{**{field: r[field] for field in visible_rows}, "external_id": r["external_id"]}
                              for r in snapshot["external"]],
-                "model": run.get("model", self.model), "model_advice": (run.get("advice") or {}).get("action"),
+                "model": run.get("model", self.model),
+                "model_advice": model_explanation.get("action") if model_explanation else None,
+                "model_explanation": model_explanation, "recovery_hold": run.get("recovery_hold"),
+                "approval_block": run.get("approval_block"),
                 "decision": decision, "evaluation": evaluate(handle, run_id) if decision else None,
                 "approvals": approvals, "operations": ops, "result_count": result_count,
                 "decision_count": decision_count, "audit": audit, "budget": budget}

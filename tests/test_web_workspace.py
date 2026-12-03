@@ -1,4 +1,6 @@
 from pathlib import Path
+import json
+import sqlite3
 import tempfile
 import unittest
 
@@ -89,3 +91,22 @@ class WebWorkspaceTests(unittest.TestCase):
         resumed = WebWorkspace(root, self.worker).case("clean")
         self.assertEqual(resumed["trial_id"], started["trial_id"])
         self.assertEqual(len(resumed["internal"]), 3)
+
+
+    def test_model_explanation_is_served_only_for_the_current_batch_and_version(self):
+        trial = self.act(self.workspace.case("amount_swap"), "start")
+        folder = self.root / "trials" / "amount_swap" / (trial["trial_id"] + ".runtime")
+        with sqlite3.connect(folder / "journal.sqlite") as db:
+            state = json.loads(db.execute("SELECT record FROM runs").fetchone()[0])
+            binding = {key: trial[key] for key in ("case_id", "batch_id", "input_version", "input_digest", "as_of")}
+            state["advice"] = {"schema_version": 1, "action": "ESCALATE", "status": "VERIFIED", "binding": binding}
+            db.execute("UPDATE runs SET record=?", (json.dumps(state),))
+        observed = self.workspace.case("amount_swap")
+        self.assertEqual(observed["model_explanation"]["binding"], binding)
+        self.assertEqual(observed["model_advice"], "ESCALATE")
+        with sqlite3.connect(folder / "journal.sqlite") as db:
+            binding["input_version"] = 2
+            db.execute("UPDATE runs SET record=?", (json.dumps(state),))
+        stale = self.workspace.case("amount_swap")
+        self.assertIsNone(stale["model_explanation"])
+        self.assertIsNone(stale["model_advice"])

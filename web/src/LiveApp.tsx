@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import './live.css';
 
-/* ───────────────────────── API types (server contract, unchanged) ───────────────────────── */
+/* ───────────────────────── API types ───────────────────────── */
 
 type Action = 'start' | 'run' | 'approve' | 'interrupt' | 'resume' | 'advance';
 type Scenario = { id: string; title: string; description: string; case_id: string };
@@ -22,6 +22,19 @@ type Decision = {
   operation_id?: string | null; evidence_ref?: string; input_version?: number;
 };
 type Evaluation = { passed: boolean; expected_outcome?: string; observed_outcome?: string; checks: Record<string, boolean> };
+type EvidenceRow = { ref: string; amount_krw: number; status: string };
+type ModelEvidence =
+  | { evidence_ref: string; kind: 'batch' }
+  | { evidence_ref: string; kind: 'transaction'; transaction_id: string; issue_codes: string[];
+      internal: EvidenceRow | null; external: EvidenceRow[]; external_count: number };
+type ModelExplanation = {
+  status: 'VERIFIED' | 'DISAGREEMENT' | 'FALLBACK' | 'LEGACY_ACTION_ONLY';
+  action: string | null; rule_action?: string; rule_reason?: string; error?: string;
+  binding?: { case_id: string; batch_id: string; input_version: number; as_of: string };
+  summary?: { internal_count: number; external_count: number; matched_count: number; ingestion_complete: boolean;
+              cutoff_at: string | null; internal_total_krw: number; external_total_krw: number };
+  reason_codes?: string[]; next_checks?: string[]; evidence?: ModelEvidence[];
+};
 type Trial = {
   trial_id: string; batch_id: string; run_id: string; as_of: string;
   input_version: number; input_digest: string; processing_state: string;
@@ -35,7 +48,8 @@ type Trial = {
   decision: Decision | null; evaluation: Evaluation | null;
   operations: Operation[]; approvals: Approval[];
   result_count: number; decision_count: number; audit: Audit[]; budget: { used: number; max_attempts: number };
-  model_advice: string | null;
+  model_advice: string | null; model_explanation: ModelExplanation | null;
+  recovery_hold: { reason: string; next_step: string } | null; approval_block: string | null;
 };
 type CaseState = Scenario & {
   stage: string; available: Action[]; revision: string; model: string | null;
@@ -437,7 +451,17 @@ export default function LiveApp() {
                 </li>)}
               </ol>
               <StatusBoard trial={trial} last={last} />
-              {trial.stage === 'INTERRUPTED' && <InterruptNote trial={trial} last={last} />}
+              {trial.recovery_hold && <div className="wb-banner warn" role="status">
+                <CircleAlert size={17} />
+                <div><strong>반영 여부 미확정 · 담당자 확인</strong>
+                  <p>기존 작업 상태를 확인할 수 없어 재처리가 보류됐습니다. <code>{trial.recovery_hold.reason}</code></p></div>
+              </div>}
+              {trial.approval_block && <div className="wb-banner warn" role="status">
+                <CircleAlert size={17} />
+                <div><strong>재승인이 필요합니다</strong>
+                  <p>유효한 승인 기록을 받은 뒤 같은 작업의 저장 여부를 다시 확인합니다. <code>{trial.approval_block}</code></p></div>
+              </div>}
+              {trial.stage === 'INTERRUPTED' && !trial.recovery_hold && <InterruptNote trial={trial} last={last} />}
               <RecoverySummary trial={trial} />
               <VersionNote trial={trial} />
             </section>
@@ -500,6 +524,7 @@ export default function LiveApp() {
             </div>
           </div>}
 
+          {trial?.model_explanation && <ModelReview advice={trial.model_explanation} />}
           {trial && <Sources trial={trial} />}
           {trial && <Results trial={trial} />}
         </div>
@@ -597,6 +622,80 @@ function SourceRow({ icon, name, meta, status }: { icon: React.ReactNode; name: 
   </li>;
 }
 
+const advisorReasons: Record<string, string> = {
+  INPUT_NOT_COMPLETE: '외부 정산 자료 수신이 아직 완료되지 않았습니다.',
+  AMOUNT_MISMATCH: '같은 거래 ID의 내부 금액과 외부 정산 금액이 다릅니다.',
+  MISSING_SETTLEMENT: '내부 거래에 대응하는 외부 정산 기록이 없습니다.',
+  UNEXPECTED_SETTLEMENT: '내부 원장에 없는 거래가 외부 정산 자료에 있습니다.',
+  DUPLICATE_SETTLEMENT: '같은 거래 ID의 외부 정산 기록이 둘 이상입니다.',
+  UNSETTLED_TRANSACTION: '거래의 정산 상태가 확정되지 않았습니다.',
+  EMPTY_BATCH: '비교할 내부 거래가 없습니다.',
+  CUTOFF_PASSED: '재처리 마감 시각이 지났습니다.',
+  COMPLETE_MATCHING_INPUT: '자료 수신이 완료됐고 거래별 대조 결과가 일치합니다.',
+  TRANSACTION_MISMATCH: '거래별 대조에서 추가 확인이 필요한 항목이 있습니다.',
+};
+
+const advisorChecks: Record<string, string> = {
+  CONFIRM_RECEIPT: '정산 자료 제공처에 남은 기록의 도착 여부를 확인합니다.',
+  RECHECK_AT_NEXT_ARRIVAL: '다음 자료가 도착하면 새 입력 버전에서 다시 대조합니다.',
+  COMPARE_SOURCE_RECORDS: '두 원천 기록의 증빙을 대조해 어떤 기록의 확인이나 정정이 필요한지 판단합니다.',
+  CONTACT_SETTLEMENT_OWNER: '정산 담당자에게 해당 배치와 관측 근거를 전달해 확인을 요청합니다.',
+  CHECK_CUTOFF: '업무 마감 시각과 배치 처리 정책을 확인합니다.',
+  CONFIRM_BATCH_VERSION: '승인 대상 배치와 입력 버전을 확인합니다.',
+  CONFIRM_REPROCESS_NEEDED: '기존 배치 처리 상태를 확인하고 재처리가 필요한지 판단합니다.',
+};
+
+function showEvidence(id: string) {
+  const target = document.getElementById(id);
+  target?.scrollIntoView({ block: 'center', inline: 'nearest' });
+  target?.focus({ preventScroll: true });
+}
+
+function ModelReview({ advice }: { advice: ModelExplanation }) {
+  const disagreement = advice.status === 'DISAGREEMENT';
+  const verified = advice.status === 'VERIFIED' || advice.status === 'DISAGREEMENT';
+  return <section className="wb-side-block wb-advisor" aria-label="로컬 모델 제안 근거">
+    <div className="wb-advisor-head">
+      <h3 className="wb-side-title">로컬 모델 제안 근거</h3>
+      <span className={`wb-tag ${advice.status === 'VERIFIED' ? 'ok' : 'neutral'}`}>
+        {advice.status === 'VERIFIED' ? '근거 검증됨'
+          : disagreement ? '담당자 확인' : advice.status === 'FALLBACK' ? '규칙 근거 사용' : '이전 형식'}
+      </span>
+    </div>
+    {advice.action && <p>모델 제안 <code>{advice.action}</code></p>}
+    {advice.binding && <p className="wb-muted"><code>{advice.binding.batch_id}</code> · 입력 v{advice.binding.input_version} · {kst(advice.binding.as_of)}</p>}
+    {disagreement && <p className="wb-advisor-warning">업무 규칙은 <code>{advice.rule_action}</code>입니다. 제안이 달라 담당자 검토가 필요합니다.</p>}
+    {advice.status === 'LEGACY_ACTION_ONLY' && <p className="wb-muted">이 실행에는 조치 값만 저장돼 있습니다.</p>}
+    {advice.status === 'FALLBACK' && <p className="wb-muted">
+      모델의 설명 근거를 사용할 수 없습니다. {advice.rule_reason && advisorReasons[advice.rule_reason]} <code>{advice.error}</code>
+    </p>}
+    {verified && <>
+      <ul className="wb-advisor-list">{advice.reason_codes?.map(reason => <li key={reason}>{advisorReasons[reason]}</li>)}</ul>
+      {advice.summary && <p>거래 {advice.summary.matched_count}/{advice.summary.internal_count}건 일치 · 외부 {advice.summary.external_count}행 · {advice.summary.ingestion_complete ? '자료 수신 완료' : '자료 수신 중'}</p>}
+      <ul className="wb-advisor-evidence">
+        {advice.evidence?.map(item => <li key={item.evidence_ref}>
+          {item.kind === 'batch' ? <>
+            <button type="button" className="wb-evidence-link" onClick={() => showEvidence('reconciliation-summary')}>배치 요약 보기</button>
+            {advice.reason_codes?.includes('CUTOFF_PASSED') && advice.summary?.cutoff_at && <p>마감 {kst(advice.summary.cutoff_at)}</p>}
+          </> : <>
+            <button type="button" className="wb-evidence-link" onClick={() => showEvidence(`trade-row-${item.transaction_id}`)}>{item.transaction_id} 거래 보기</button>
+            <p>내부 {item.internal ? `${won.format(item.internal.amount_krw)}원 · ${item.internal.status}` : '기록 없음'}</p>
+            <p>외부 {item.external.length ? item.external.map(row => `${won.format(row.amount_krw)}원 · ${row.status}`).join(' / ') : '기록 없음'}</p>
+            {item.external_count > item.external.length && <p className="wb-muted">외부 {item.external_count}행 중 근거 {item.external.length}행 표시</p>}
+            {item.internal && item.external_count === 1 && item.external.length === 1 && <p>차이 {signed(item.external[0].amount_krw - item.internal.amount_krw)}원 (외부 − 내부)</p>}
+            <details><summary>원천 행 참조</summary>
+              {item.internal && <p><code>{item.internal.ref}</code></p>}
+              {item.external.map(row => <p key={row.ref}><code>{row.ref}</code></p>)}
+            </details>
+          </>}
+        </li>)}
+      </ul>
+      <h4>담당자가 확인할 사항</h4>
+      <ul className="wb-advisor-list">{advice.next_checks?.map(check => <li key={check}>{advisorChecks[check]}</li>)}</ul>
+    </>}
+  </section>;
+}
+
 function Sources({ trial }: { trial: LiveTrial }) {
   const groups = sessions(trial.audit);
   const action = proposedAction(trial);
@@ -643,7 +742,7 @@ function Kpis({ trial }: { trial: LiveTrial }) {
   const { ids, flagged } = issues(trial);
   const diff = trial.external_total_krw - trial.internal_total_krw;
   const hidden = diff === 0 && flagged.length > 0;
-  return <section className="wb-kpis" aria-label="대사 요약 지표">
+  return <section id="reconciliation-summary" tabIndex={-1} className="wb-kpis" aria-label="대사 요약 지표">
     <div className="wb-kpi ok">
       <span className="wb-kpi-icon"><CircleCheck size={19} /></span>
       <div><span className="wb-kpi-label">일치 거래</span>
@@ -694,7 +793,7 @@ function MatchTable({ trial }: { trial: LiveTrial }) {
           const rightSum = right.reduce((sum, r) => sum + r.amount_krw, 0);
           const diff = left && right.length ? rightSum - left.amount_krw : null;
           const issue = flag.get(id);
-          return <tr key={id} className={issue ? 'is-flag' : ''}>
+          return <tr key={id} id={`trade-row-${id}`} tabIndex={-1} className={issue ? 'is-flag' : ''}>
             <th scope="row"><code>{id}</code></th>
             <td className="num">{left ? `₩${won.format(left.amount_krw)}` : <span className="wb-empty-cell">—</span>}</td>
             <td className="num">{right.length ? right.map(r => `₩${won.format(r.amount_krw)}`).join(' · ') : <span className="wb-empty-cell">—</span>}</td>
@@ -888,9 +987,9 @@ function InterruptNote({ trial, last }: { trial: LiveTrial; last: (ActionResult 
 
 function RecoverySummary({ trial }: { trial: LiveTrial }) {
   const groups = sessions(trial.audit);
-  const recovery = groups.find(g => g.role === 'recovery');
+  const recovery = groups.filter(g => g.role === 'recovery').at(-1);
   const broken = groups.find(g => g.role === 'interrupted');
-  if (!recovery || !broken) return null;
+  if (!recovery || !broken || trial.decision?.outcome !== 'REPROCESSED') return null;
   const reexecuted = recovery.calls.some(c => c.tool_name === 'execute_reprocess' && c.status === 'success');
   const sameRef = !reexecuted && trial.decision?.result_ref && trial.operations.length === 1
     && trial.decision.result_ref === trial.operations[0].result_ref;
@@ -964,7 +1063,7 @@ function DecisionPanel({ trial }: { trial: LiveTrial }) {
         <h3 className="wb-muted-title">최종 결정 없음</h3>
         <p>{stageLabel[trial.stage] ?? trial.stage} 단계입니다. 결정이 기록되면 독립 SQL 검증 결과가 이곳에 표시됩니다.</p>
       </>}
-      {trial.model_advice && <p className="wb-model">로컬 모델 제안 <code>{trial.model_advice}</code> · 코드 판정과 별도 기록</p>}
+      {trial.model_advice && <p className="wb-model">로컬 모델 제안 <code>{trial.model_advice}</code> · {trial.model_explanation?.status === 'FALLBACK' ? '설명 근거 미검증' : '코드 판정과 별도 기록'}</p>}
     </div>
     <div className="wb-checks">
       <div className="wb-checks-head">

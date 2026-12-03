@@ -352,3 +352,13 @@
   .wb-dialog-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .wb-dialog footer .wb-btn { flex: 1; }
 }
+
+.wb-advisor { border: 1px solid var(--line-2); border-radius: 10px; padding: 12px; font-size: 12px; line-height: 1.5; }
+.wb-advisor-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.wb-advisor p, .wb-advisor h4 { margin: 5px 0; }
+.wb-advisor-list { margin: 7px 0; padding-left: 17px; }
+.wb-advisor-evidence { display: grid; gap: 6px; list-style: none; margin: 8px 0; padding: 0; }
+.wb-advisor-evidence li { background: var(--surface-alt, #f5f7fb); padding: 8px; border-radius: 7px; overflow-wrap: anywhere; }
+.wb-evidence-link { border: 0; background: transparent; padding: 2px 0; cursor: pointer; font: inherit; font-weight: 700; color: #255bcc; text-decoration: underline; }
+.wb-advisor-warning { color: #925419; }
+.wb-match-scroll tr:focus, #reconciliation-summary:focus { outline: 2px solid #255bcc; outline-offset: -2px; }

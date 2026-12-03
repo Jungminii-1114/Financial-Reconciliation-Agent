@@ -1,6 +1,6 @@
 # 평가 설계 — 사례·정답·실행·지표
 
-> 설계 초안 / 평가 미실행. 현재 [파일 검사 기록](../../examples/synthetic_data_starter/verification_report.json)은 데이터 예제 검사이며 Agent 성능 결과가 아니다.
+[30건 QA 파일럿](qa-pilot.md)에서 실제 업무 경로와 Qwen 근거를 실행하고 독립적으로 채점한다. [파일 검사 기록](../../examples/synthetic_data_starter/verification_report.json)은 합성 입력 검사다. 아래의 전체 기준군·교란 및 보안 비교는 평가 설계 범위다.
 
 | 문서 | 내용 |
 |---|---|

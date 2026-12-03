@@ -159,7 +159,7 @@ def grant_approval(db, scope, meta, policy, request, actor):
     return {**checked, "approval_id": approval_id, "expires_at": expires_at, "granted_by": actor}
 
 
-def _approved(db, scope, policy, request, at):
+def validate_approval(db, scope, policy, request, at):
     approval = db.execute("SELECT * FROM approvals WHERE approval_id=? AND case_id=? AND batch_id=?",
                           (request["approval_id"], scope.case_id, scope.batch_id)).fetchone()
     require(approval is not None, "APPROVAL_REQUIRED", "해당 범위의 승인이 필요합니다.")
@@ -228,7 +228,7 @@ def execute(db, scope, meta, policy, request, before_commit=None):
     checked = precheck(db, scope, meta, policy, request)
     require(checked["eligible"], "NOT_ELIGIBLE", "현재 입력은 재처리할 수 없습니다.")
     at = checked["checked_at"]
-    _approved(db, scope, policy, request, at)
+    validate_approval(db, scope, policy, request, at)
     state, _ = financial_snapshot(db, scope, meta, policy)
     op_id = request["operation_id"]
     result_ref = "result-" + op_id

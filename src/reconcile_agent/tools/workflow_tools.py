@@ -43,6 +43,7 @@ class WorkflowToolServices:
     authoritative_absence: bool = False
     before_commit: Callable[[], None] | None = None
     after_commit: Callable[[], None] | None = None
+    operation_lookup: Callable = business.get_effect
 
 
 def _text(value):
@@ -103,8 +104,8 @@ def run_workflow_tool(name, request, ctx, services: WorkflowToolServices):
         elif name == "execute_reprocess":
             data = business.execute(db, scope, meta, policy, request, services.before_commit)
         elif name == "get_operation":
-            data = business.get_effect(db, scope, meta, policy, request,
-                                       authoritative_absence=services.authoritative_absence)
+            data = services.operation_lookup(db, scope, meta, policy, request,
+                                             authoritative_absence=services.authoritative_absence)
         else:
             if "operation_ref" in request:
                 operation = db.execute("SELECT 1 FROM operations WHERE operation_id=? AND case_id=? AND batch_id=?",
